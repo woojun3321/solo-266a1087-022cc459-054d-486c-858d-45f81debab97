@@ -1,0 +1,81 @@
+services:
+  license-synthesis:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["uvicorn", "license_service.app:app", "--host", "0.0.0.0", "--port", "9101"]
+    environment:
+      LICENSE_SERVICE_ID: synthesis
+      LICENSE_FEATURE: synthesis
+      LICENSE_CAPACITY: "1"
+      LICENSE_SLOW_RESPONSE_MS: "0"
+      LICENSE_DROP_RECEIPT_MS: "0"
+    ports:
+      - "9101:9101"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9101/healthz', timeout=2)"
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  license-timing:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["uvicorn", "license_service.app:app", "--host", "0.0.0.0", "--port", "9102"]
+    environment:
+      LICENSE_SERVICE_ID: timing
+      LICENSE_FEATURE: timing
+      LICENSE_CAPACITY: "1"
+      LICENSE_SLOW_RESPONSE_MS: "0"
+      LICENSE_DROP_RECEIPT_MS: "0"
+    ports:
+      - "9102:9102"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9102/healthz', timeout=2)"
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  booking:
+    build:
+      context: .
+      dockerfile: Dockerfile.booking
+    command: ["uvicorn", "booking_service.app:app", "--host", "0.0.0.0", "--port", "9200"]
+    environment:
+      LICENSE_SERVICES: >-
+        {"synthesis": "http://license-synthesis:9101", "timing": "http://license-timing:9102"}
+      LICENSE_TIMEOUT_SECONDS: "5"
+      CLEANUP_TIMEOUT_SECONDS: "5"
+      CLEANUP_SETTLE_SECONDS: "0.4"
+      CLEANUP_VERIFY_ATTEMPTS: "3"
+      CLEANUP_RETRY_DELAY_SECONDS: "0.2"
+      BUILD_SECONDS: "3"
+      SAMPLE_BUILD_EXIT_CODE: "0"
+    ports:
+      - "9200:9200"
+    depends_on:
+      license-synthesis:
+        condition: service_healthy
+      license-timing:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9200/healthz', timeout=2)"
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
