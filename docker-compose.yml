@@ -62,6 +62,13 @@ services:
       CLEANUP_RETRY_DELAY_SECONDS: "0.2"
       BUILD_SECONDS: "3"
       SAMPLE_BUILD_EXIT_CODE: "0"
+      # SIGTERM drain budget: the booking finishes every started return
+      # (release + holder recover + verify) before uvicorn exits.  The compose
+      # stop grace below must be larger than this budget so Docker never
+      # SIGKILLs a drain in progress.
+      SHUTDOWN_DRAIN_SECONDS: "30"
+      BUILD_STOP_GRACE_SECONDS: "5"
+      BUILD_KILL_CONFIRM_SECONDS: "2"
     ports:
       - "9200:9200"
     depends_on:
@@ -69,6 +76,9 @@ services:
         condition: service_healthy
       license-timing:
         condition: service_healthy
+    # `docker compose restart booking` sends SIGTERM and waits this long; the
+    # graceful shutdown drains in-flight jobs and returns their seats.
+    stop_grace_period: 45s
     healthcheck:
       test:
         - CMD

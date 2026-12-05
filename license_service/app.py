@@ -12,6 +12,9 @@ Fault modes:
     withheld and finally turned into a 504 "receipt lost" reply.  If the
     caller's timeout is shorter than this delay it sees a read timeout; either
     way the seat stays leased until it is released or recovered by holder id.
+  * cleanup_delay_ms - delay every return-path endpoint (release / recover /
+    lease audit) so shutdown-drain interleavings (one job still verifying while
+    another stopped build returns) can be exercised deterministically.
 """
 
 from __future__ import annotations
@@ -39,7 +42,20 @@ CAPACITY = max(1, int(os.getenv("LICENSE_CAPACITY", "1")))
 fault: dict[str, int] = {
     "slow_response_ms": max(0, int(os.getenv("LICENSE_SLOW_RESPONSE_MS", "0"))),
     "drop_receipt_ms": max(0, int(os.getenv("LICENSE_DROP_RECEIPT_MS", "0"))),
+    "cleanup_delay_ms": max(0, int(os.getenv("LICENSE_CLEANUP_DELAY_MS", "0"))),
 }
+
+
+async def _cleanup_delay() -> None:
+    """Simulate a slow return/audit path.
+
+    The delay happens before any lease mutation, so an in-flight release or
+    recovery still leaves the seat visible under its holder while the caller
+    is waiting -- the window the booking shutdown drain must survive.
+    """
+    delay_ms = fault.get("cleanup_delay_ms", 0)
+    if delay_ms > 0:
+        await asyncio.sleep(delay_ms / 1000)
 
 leases: dict[str, dict] = {}
 state_lock = asyncio.Lock()
@@ -62,6 +78,7 @@ class RecoverRequest(BaseModel):
 class FaultUpdate(BaseModel):
     slow_response_ms: int | None = Field(default=None, ge=0, le=3_600_000)
     drop_receipt_ms: int | None = Field(default=None, ge=0, le=3_600_000)
+    cleanup_delay_ms: int | None = Field(default=None, ge=0, le=3_600_000)
 
 
 def now_iso() -> str:
@@ -124,6 +141,7 @@ async def seats() -> dict:
 async def list_leases(holder_id: str | None = Query(default=None)) -> dict:
     """Audit view of every leased seat, optionally filtered by holder.  This is
     what the booking service uses to verify a holder owns no seats."""
+    await _cleanup_delay()
     async with state_lock:
         current = list(leases.values())
     if holder_id is not None:
@@ -212,6 +230,7 @@ async def acquire(request: AcquireRequest):
 
 @app.post("/leases/{token}/release")
 async def release(token: str) -> dict:
+    await _cleanup_delay()
     async with state_lock:
         lease = leases.pop(token, None)
     if lease is None:
@@ -226,6 +245,7 @@ async def release(token: str) -> dict:
 async def recover(request: RecoverRequest) -> dict:
     """Force-release every seat leased to holder_id, whether or not the
     caller ever received the lease token.  Idempotent."""
+    await _cleanup_delay()
     async with state_lock:
         matched = [
             token
@@ -254,6 +274,8 @@ async def set_fault(update: FaultUpdate) -> dict:
         fault["slow_response_ms"] = update.slow_response_ms
     if update.drop_receipt_ms is not None:
         fault["drop_receipt_ms"] = update.drop_receipt_ms
+    if update.cleanup_delay_ms is not None:
+        fault["cleanup_delay_ms"] = update.cleanup_delay_ms
     logger.warning("FAULT set to %s", fault)
     return {"service_id": SERVICE_ID, "feature": FEATURE, "fault": dict(fault)}
 
